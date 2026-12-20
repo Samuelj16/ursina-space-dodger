@@ -1,9 +1,42 @@
+from pathlib import Path
 from ursina import *
+from ursina.shaders.unlit_shader import unlit_shader
 from enemies import Asteroid, BigAsteroid, Comet, Star
+from macos_fix import install_macos_shaders, make_lit_shader, fix_macos_window
+from textures import ensure_textures
 
-# Create the game window with a black deep-space background
-app = Ursina()
-window.color = color.black
+# Install macOS-compatible GLSL 120 shaders (no-op on Windows/Linux)
+install_macos_shaders()
+
+# Create the game window at a crisp 1280x720 windowed resolution
+app = Ursina(borderless=False, fullscreen=False, size=(1280, 720))
+fix_macos_window()
+window.color = color.rgb(0.02, 0.03, 0.07)
+
+# Generate/load procedural textures using Pillow (no missing external assets!)
+tex_paths = ensure_textures()
+ship_tex = load_texture(tex_paths['ship'])
+rock_tex = load_texture(tex_paths['rock'])
+sky_tex = load_texture(tex_paths['sky'])
+
+# Lighting rig: strong directional sun + soft cosmic ambient fill
+sun = DirectionalLight(shadows=True)
+sun.look_at(Vec3(-0.55, -0.65, 0.52))
+ambient = AmbientLight(color=color.rgba(0.24, 0.28, 0.40, 1))
+
+# Lit shaders: shiny metallic for ship, rough matte for rocky asteroids
+ship_lit_shader = make_lit_shader(shininess=48.0, specular_strength=0.70, rim_color=(0.18, 0.62, 1.0))
+rock_lit_shader = make_lit_shader(shininess=8.0, specular_strength=0.12, rim_color=(0.22, 0.26, 0.42))
+
+# Deep-space nebula skybox (unlit so the stars and clouds glow vibrantly)
+skybox = Entity(
+    model='sphere',
+    texture=sky_tex,
+    scale=220,
+    double_sided=True,
+    unlit=True,
+    shader=unlit_shader,
+)
 
 # Position the camera behind and slightly above the ship, looking forward (+Z)
 camera.position = (0, 2, -14)
@@ -15,10 +48,63 @@ class GameState:
     def __init__(self):
         self.score = 0
         self.lives = 3
+        self.started = False
         self.game_over = False
-        self.hud = Text(text='', position=(-0.85, 0.45), scale=1.5)
+        self.hud = Text(text='', position=(-0.76, 0.45), scale=1.5, enabled=False)
         self.banner = Text(text='', origin=(0, 0), scale=2, color=color.yellow)
         self.refresh_hud()
+        self._build_title_screen()
+
+    def _build_title_screen(self):
+        # Parent everything to one UI container so hiding the title screen takes 1 line
+        self.title_overlay = Entity(parent=camera.ui, z=-1)
+        Entity(
+            parent=self.title_overlay,
+            model='quad',
+            scale=(2.2, 1.3),
+            color=color.rgba(0.01, 0.02, 0.06, 0.90),
+            unlit=True,
+            shader=unlit_shader,
+        )
+        banner_path = Path(__file__).parent / 'assets' / 'banner.png'
+        banner_tex = load_texture('assets/banner.png') if banner_path.exists() else None
+        if banner_tex:
+            # Preserve the banner image's aspect ratio so it never looks stretched
+            aspect = banner_tex.width / banner_tex.height if banner_tex.height else 16 / 9
+            target_h = 0.62
+            target_w = min(1.38, target_h * aspect)
+            target_h = target_w / aspect
+            Entity(
+                parent=self.title_overlay,
+                model='quad',
+                texture=banner_tex,
+                scale=(target_w, target_h),
+                position=(0, 0.08),
+                unlit=True,
+                shader=unlit_shader,
+            )
+        else:
+            Text(
+                text='3D SPACE ASTEROID DODGER',
+                parent=self.title_overlay,
+                origin=(0, 0),
+                position=(0, 0.10),
+                scale=2.4,
+                color=color.cyan,
+            )
+        self.start_prompt = Text(
+            text='Press SPACE or ENTER to Launch',
+            parent=self.title_overlay,
+            origin=(0, 0),
+            position=(0, -0.34),
+            scale=1.5,
+            color=color.yellow,
+        )
+
+    def start_game(self):
+        self.started = True
+        self.title_overlay.enabled = False
+        self.hud.enabled = True
 
     def refresh_hud(self):
         self.hud.text = f'Score: {self.score}   Lives: {self.lives}'
@@ -48,26 +134,38 @@ class GameState:
 
 class Player(Entity):
     def __init__(self):
-        # Set up the main ship body using Ursina's Entity blueprint
+        # Metallic fuselage with ship hull panel texture and lit highlights
         super().__init__(
             model='cube',
-            color=color.azure,
-            scale=(0.9, 0.4, 1.4),
+            color=color.white,
+            texture=ship_tex,
+            shader=ship_lit_shader,
+            scale=(0.95, 0.36, 1.8),
             position=(0, 0, -4),
             collider='box',
         )
-        # Attach wings and an orange thruster right onto the ship
-        Entity(parent=self, model='cube', color=color.cyan, scale=(2.4, 0.25, 0.5), position=(0, 0, -0.15))
-        Entity(parent=self, model='cube', color=color.orange, scale=(0.45, 0.45, 0.4), position=(0, 0, -0.65))
+        # Sleek cockpit canopy and armored swept wings (lit metal)
+        Entity(parent=self, model='sphere', color=color.rgb(0.15, 0.35, 0.55), shader=ship_lit_shader, scale=(0.55, 0.85, 0.42), position=(0, 0.35, 0.12))
+        Entity(parent=self, model='cube', color=color.white, texture=ship_tex, shader=ship_lit_shader, scale=(2.55, 0.22, 0.46), position=(0, -0.05, -0.18))
+        Entity(parent=self, model='cube', color=color.white, texture=ship_tex, shader=ship_lit_shader, scale=(0.14, 0.9, 0.28), position=(-1.22, 0.3, -0.25))
+        Entity(parent=self, model='cube', color=color.white, texture=ship_tex, shader=ship_lit_shader, scale=(0.14, 0.9, 0.28), position=(1.22, 0.3, -0.25))
+
+        # Bright emissive unlit thrusters and wingtip running lights
+        Entity(parent=self, model='sphere', color=color.rgb(1.0, 0.55, 0.1), scale=(0.28, 0.5, 0.42), position=(-0.28, 0, -0.58), unlit=True, shader=unlit_shader)
+        Entity(parent=self, model='sphere', color=color.rgb(1.0, 0.55, 0.1), scale=(0.28, 0.5, 0.42), position=(0.28, 0, -0.58), unlit=True, shader=unlit_shader)
+        Entity(parent=self, model='sphere', color=color.cyan, scale=(0.12, 0.28, 0.16), position=(-1.22, 0.72, -0.25), unlit=True, shader=unlit_shader)
+        Entity(parent=self, model='sphere', color=color.cyan, scale=(0.12, 0.28, 0.16), position=(1.22, 0.72, -0.25), unlit=True, shader=unlit_shader)
 
         # Attributes belonging only to this Player ship
-        self.speed = 8
+        self.speed = 8.5
         self.x_limit = 6.5
         self.y_limit = 3.5
         self.invuln_timer = 0
 
     def update(self):
-        if state.game_over:
+        # Slowly drift the distant nebula skybox for cinematic motion
+        skybox.rotation_y += 0.6 * time.dt
+        if not state.started or state.game_over:
             return
         self.invuln_timer = max(0, self.invuln_timer - time.dt)
 
@@ -83,28 +181,36 @@ class Player(Entity):
         self.y = max(-self.y_limit, min(self.y_limit, self.y))
 
         # Bank right/left and pitch nose up/down as you fly
-        self.rotation_z = move_x * 20
+        self.rotation_z = move_x * 22
         self.rotation_x = -move_y * 12
 
     def input(self, key):
-        # Fires a Laser on Space, or restarts on R after Game Over
+        # Launch from the title screen first (without firing a laser on frame 0!)
+        if not state.started:
+            if key in ('space', 'enter'):
+                state.start_game()
+            return
+        # Fires a glowing Laser on Space, or restarts on R after Game Over
         if key == 'space' and not state.game_over:
-            Laser(self.position + Vec3(0, 0, 1.2))
+            Laser(self.position + Vec3(0, 0, 1.3))
         elif key == 'r' and state.game_over:
             state.restart()
 
 
 class Laser(Entity):
     def __init__(self, start_position):
-        # Spawn a bright green laser bolt at the position passed in
+        # Bright emissive unlit plasma bolt with soft outer glow
         super().__init__(
             model='cube',
-            color=color.lime,
-            scale=(0.18, 0.18, 1.4),
+            color=color.rgb(0.45, 1.0, 0.55),
+            scale=(0.14, 0.14, 1.6),
             position=start_position,
             collider='box',
+            unlit=True,
+            shader=unlit_shader,
         )
-        self.speed = 34
+        Entity(parent=self, model='cube', color=color.rgba(0.2, 1.0, 0.5, 0.35), scale=(2.2, 2.2, 1.25), unlit=True, shader=unlit_shader)
+        self.speed = 36
 
     def update(self):
         if state.game_over:
@@ -125,10 +231,10 @@ class Laser(Entity):
 state = GameState()
 player = Player()
 asteroids = (
-    [Asteroid(state, player) for _ in range(4)]
-    + [BigAsteroid(state, player) for _ in range(2)]
+    [Asteroid(state, player, lit_shader=rock_lit_shader, rock_texture=rock_tex) for _ in range(4)]
+    + [BigAsteroid(state, player, lit_shader=rock_lit_shader, rock_texture=rock_tex) for _ in range(2)]
     + [Comet(state, player) for _ in range(2)]
 )
-stars = [Star() for _ in range(35)]
+stars = [Star() for _ in range(40)]
 
 app.run()
