@@ -1,3 +1,4 @@
+from pathlib import Path
 from ursina import *
 from ursina.shaders.unlit_shader import unlit_shader
 from enemies import Asteroid, BigAsteroid, Comet, Star
@@ -47,10 +48,63 @@ class GameState:
     def __init__(self):
         self.score = 0
         self.lives = 3
+        self.started = False
         self.game_over = False
-        self.hud = Text(text='', position=(-0.76, 0.45), scale=1.5)
+        self.hud = Text(text='', position=(-0.76, 0.45), scale=1.5, enabled=False)
         self.banner = Text(text='', origin=(0, 0), scale=2, color=color.yellow)
         self.refresh_hud()
+        self._build_title_screen()
+
+    def _build_title_screen(self):
+        # Parent everything to one UI container so hiding the title screen takes 1 line
+        self.title_overlay = Entity(parent=camera.ui, z=-1)
+        Entity(
+            parent=self.title_overlay,
+            model='quad',
+            scale=(2.2, 1.3),
+            color=color.rgba(0.01, 0.02, 0.06, 0.90),
+            unlit=True,
+            shader=unlit_shader,
+        )
+        banner_path = Path(__file__).parent / 'assets' / 'banner.png'
+        banner_tex = load_texture('assets/banner.png') if banner_path.exists() else None
+        if banner_tex:
+            # Preserve the banner image's aspect ratio so it never looks stretched
+            aspect = banner_tex.width / banner_tex.height if banner_tex.height else 16 / 9
+            target_h = 0.62
+            target_w = min(1.38, target_h * aspect)
+            target_h = target_w / aspect
+            Entity(
+                parent=self.title_overlay,
+                model='quad',
+                texture=banner_tex,
+                scale=(target_w, target_h),
+                position=(0, 0.08),
+                unlit=True,
+                shader=unlit_shader,
+            )
+        else:
+            Text(
+                text='3D SPACE ASTEROID DODGER',
+                parent=self.title_overlay,
+                origin=(0, 0),
+                position=(0, 0.10),
+                scale=2.4,
+                color=color.cyan,
+            )
+        self.start_prompt = Text(
+            text='Press SPACE or ENTER to Launch',
+            parent=self.title_overlay,
+            origin=(0, 0),
+            position=(0, -0.34),
+            scale=1.5,
+            color=color.yellow,
+        )
+
+    def start_game(self):
+        self.started = True
+        self.title_overlay.enabled = False
+        self.hud.enabled = True
 
     def refresh_hud(self):
         self.hud.text = f'Score: {self.score}   Lives: {self.lives}'
@@ -111,7 +165,7 @@ class Player(Entity):
     def update(self):
         # Slowly drift the distant nebula skybox for cinematic motion
         skybox.rotation_y += 0.6 * time.dt
-        if state.game_over:
+        if not state.started or state.game_over:
             return
         self.invuln_timer = max(0, self.invuln_timer - time.dt)
 
@@ -131,6 +185,11 @@ class Player(Entity):
         self.rotation_x = -move_y * 12
 
     def input(self, key):
+        # Launch from the title screen first (without firing a laser on frame 0!)
+        if not state.started:
+            if key in ('space', 'enter'):
+                state.start_game()
+            return
         # Fires a glowing Laser on Space, or restarts on R after Game Over
         if key == 'space' and not state.game_over:
             Laser(self.position + Vec3(0, 0, 1.3))
