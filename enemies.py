@@ -46,7 +46,7 @@ class Asteroid(Entity):
         self.respawn()
 
     def update(self):
-        if self.state.game_over:
+        if not self.state.started or self.state.game_over:
             return
         self.z -= self.speed * time.dt
         self.rotation_x += self.spin_x * time.dt
@@ -107,7 +107,7 @@ class Comet(Asteroid):
         self.respawn()
 
     def update(self):
-        if self.state.game_over:
+        if not self.state.started or self.state.game_over:
             return
         # Keep the tail pointing straight back (+Z) instead of tumbling sideways
         self.z -= self.speed * time.dt
