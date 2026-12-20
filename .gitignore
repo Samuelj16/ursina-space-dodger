@@ -3,3 +3,4 @@ __pycache__/
 *.py[cod]
 space_highscore.txt
 .DS_Store
+models_compressed/

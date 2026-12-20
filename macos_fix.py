@@ -2,9 +2,10 @@
 
 On Apple Silicon / macOS, Cocoa defaults to OpenGL 2.1, which rejects Ursina's
 default GLSL #version 130/140/150 shaders (causing black geometry). This helper
-provides equivalent GLSL #version 120 unlit, text, and Blinn-Phong lit shaders
-(with rim lighting) and sets the UI lens film size before the first resize.
-No-op / uses Ursina's built-in shaders on Windows and Linux.
+provides GLSL #version 120 unlit, text, and high-contrast Blinn-Phong + bump +
+Fresnel rim lighting shaders, and sets the UI lens film size before the first
+resize. On Windows/Linux, make_lit_shader() returns Ursina's built-in
+lit_with_shadows_shader.
 """
 import sys
 
@@ -60,7 +61,7 @@ void main() {
 }
 '''
 
-# Blinn-Phong directional + ambient + Fresnel rim lighting in GLSL 120 (macOS-safe!)
+# High-contrast Blinn-Phong + 3-tap texture bump + Fresnel rim (GLSL 120, macOS-safe!)
 LIT_120_V = '''#version 120
 uniform mat4 p3d_ModelViewProjectionMatrix;
 uniform mat4 p3d_ModelViewMatrix;
@@ -94,19 +95,40 @@ uniform vec3 ambient_color;
 uniform vec3 rim_color;
 uniform float shininess;
 uniform float specular_strength;
+uniform float bump_strength;
 varying vec2 uvs;
 varying vec3 view_normal;
 varying vec3 view_pos;
 varying vec4 vertex_color;
+
+float luma(vec3 c) {
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
 void main() {
     vec4 tex = texture2D(p3d_Texture0, uvs) * p3d_ColorScale * vertex_color;
     vec3 N = normalize(view_normal);
+
+    // 3-tap finite-difference bump mapping from the texture's brightness
+    if (bump_strength > 0.001) {
+        float eps = 0.004;
+        float h0 = luma(texture2D(p3d_Texture0, uvs).rgb);
+        float hx = luma(texture2D(p3d_Texture0, uvs + vec2(eps, 0.0)).rgb);
+        float hy = luma(texture2D(p3d_Texture0, uvs + vec2(0.0, eps)).rgb);
+        vec3 up_ref = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(up_ref, N));
+        vec3 B = cross(N, T);
+        N = normalize(N + (T * (h0 - hx) + B * (h0 - hy)) * bump_strength * 4.5);
+    }
+
     vec3 L = normalize(light_dir);
     vec3 V = normalize(-view_pos);
     vec3 H = normalize(L + V);
 
-    float diff = max(dot(N, L), 0.0);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * specular_strength * step(0.0, diff);
+    // Harsh top-left space sunlight with slight terminator contrast
+    float ndl = max(dot(N, L), 0.0);
+    float diff = smoothstep(0.0, 0.92, ndl);
+    float spec = pow(max(dot(N, H), 0.0), shininess) * specular_strength * step(0.02, ndl);
     float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0);
 
     vec3 lit = tex.rgb * (ambient_color + light_color * diff)
@@ -135,28 +157,35 @@ def install_macos_shaders():
     Entity.default_shader = unlit_shader
 
 
-def make_lit_shader(shininess=24.0, specular_strength=0.35, rim_color=(0.15, 0.35, 0.6)):
-    """Return a macOS-safe GLSL 120 lit shader, or Ursina's lit_with_shadows_shader elsewhere."""
+def make_lit_shader(
+    shininess=24.0,
+    specular_strength=0.35,
+    rim_color=(0.18, 0.42, 0.72),
+    bump_strength=0.0,
+    ambient_color=(0.07, 0.09, 0.14),
+):
+    """Return a high-contrast GLSL 120 lit+bump shader on macOS, or Ursina's lit_with_shadows_shader elsewhere."""
     from ursina import Shader, Vec2, Vec3
     if sys.platform != 'darwin':
         from ursina.shaders import lit_with_shadows_shader
         return lit_with_shadows_shader
 
     s = Shader(
-        name=f'lit_120_{int(shininess)}',
+        name=f'lit_120_{int(shininess)}_{int(bump_strength * 10)}',
         language=Shader.GLSL,
         vertex=LIT_120_V,
         fragment=LIT_120_F,
         default_input={
             'texture_scale': Vec2(1, 1),
             'texture_offset': Vec2(0, 0),
-            # Upper-right-front sunlight in view space
-            'light_dir': Vec3(0.55, 0.65, -0.52).normalized(),
-            'light_color': Vec3(1.15, 1.1, 1.02),
-            'ambient_color': Vec3(0.24, 0.28, 0.40),
+            # Harsh top-left sunlight in view space
+            'light_dir': Vec3(-0.68, 0.62, -0.39).normalized(),
+            'light_color': Vec3(1.45, 1.38, 1.28),
+            'ambient_color': Vec3(*ambient_color),
             'rim_color': Vec3(*rim_color),
             'shininess': float(shininess),
             'specular_strength': float(specular_strength),
+            'bump_strength': float(bump_strength),
         },
     )
     s.compile()
